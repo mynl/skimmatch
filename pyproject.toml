@@ -4,7 +4,7 @@ build-backend = "maturin"
 
 [project]
 name = "skimmatch"
-version = "0.1.0"
+version = "0.1.1"
 description = "In-process fzf/skim-style fuzzy finder for Python, implemented in Rust."
 readme = "README.md"
 requires-python = ">=3.13"
@@ -15,6 +15,11 @@ classifiers = [
     "Programming Language :: Python :: 3.13",
     "Programming Language :: Rust",
 ]
+
+[project.urls]
+Homepage = "https://github.com/mynl/skimmatch"
+Repository = "https://github.com/mynl/skimmatch"
+Issues = "https://github.com/mynl/skimmatch/issues"
 
 [tool.maturin]
 features = ["pyo3/extension-module"]
