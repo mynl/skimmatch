@@ -1,0 +1,112 @@
+import pytest
+
+from skimmatch import FuzzyMatcher, FuzzyMatcherMulti, FuzzyMatcherMultiHi, Matcher
+
+
+CANDIDATES = [
+    "Follmer and Schied, Stochastic Finance, 2011",
+    "Mildenhall-Major pricing insurance risk theory practice",
+    "Wang distortion risk measures",
+    "Archive reference catalogue",
+    "Completely unrelated title",
+]
+
+
+def test_single_matcher_returns_legacy_shape_and_respects_limit():
+    matcher = FuzzyMatcher(CANDIDATES)
+
+    indices, scores = matcher.query("sf", 1)
+
+    assert isinstance(indices, list)
+    assert isinstance(scores, list)
+    assert len(indices) == len(scores) == 1
+    assert indices[0] == 0
+
+
+def test_multi_matcher_requires_all_tokens():
+    matcher = FuzzyMatcherMulti(CANDIDATES)
+
+    indices, scores = matcher.query("pricing insurance", 10)
+
+    assert indices == [1]
+    assert len(scores) == 1
+
+
+def test_multi_hi_returns_legacy_shape():
+    matcher = FuzzyMatcherMultiHi(CANDIDATES)
+
+    indices, scores, highlights = matcher.query("pricing insurance", 10)
+
+    assert indices == [1]
+    assert len(scores) == 1
+    assert len(highlights) == 1
+    assert all(isinstance(index, int) for index in highlights[0])
+
+
+def test_multi_hi_highlights_are_sorted_and_deduped():
+    matcher = FuzzyMatcherMultiHi(["alpha alpha"])
+
+    _, _, highlights = matcher.query("aa aa", 1)
+
+    assert highlights[0] == sorted(highlights[0])
+    assert len(highlights[0]) == len(set(highlights[0]))
+
+
+def test_scores_are_descending():
+    matcher = FuzzyMatcher(CANDIDATES)
+
+    _, scores = matcher.query("risk", 10)
+
+    assert scores == sorted(scores, reverse=True)
+
+
+def test_top_k_zero_returns_empty_lists():
+    matcher = FuzzyMatcherMultiHi(CANDIDATES)
+
+    assert matcher.query("risk", 0) == ([], [], [])
+
+
+def test_unknown_backend_raises_value_error():
+    with pytest.raises(ValueError, match="unknown backend"):
+        FuzzyMatcher(CANDIDATES, backend="nucleo")
+
+
+def test_matcher_search_returns_structured_results():
+    matcher = Matcher(CANDIDATES)
+
+    results = matcher.search("wang distortion", limit=5, highlights=True, include_text=True)
+
+    assert results[0]["index"] == 2
+    assert results[0]["text"] == CANDIDATES[2]
+    assert isinstance(results[0]["score"], int)
+    assert isinstance(results[0]["matches"], list)
+
+
+def test_matcher_search_can_omit_text_and_highlights():
+    matcher = Matcher(CANDIDATES)
+
+    results = matcher.search("risk", limit=1, highlights=False, include_text=False)
+
+    assert "index" in results[0]
+    assert "score" in results[0]
+    assert "text" not in results[0]
+    assert "matches" not in results[0]
+
+
+def test_unicode_smoke_case_with_varied_titles():
+    candidates = [
+        "Buhlmann, Mathematical Methods in Risk Theory",
+        "Bühlmann, Mathematical Methods in Risk Theory",
+        "Cramér, Collective Risk Theory",
+        "Embrechts, Klüppelberg, and Mikosch, Modelling Extremal Events",
+        "Mildenhall and Major, Pricing Insurance Risk",
+        "Delbaen, Coherent Risk Measures on General Probability Spaces",
+        "Kaas, Goovaerts, Dhaene, and Denuit, Modern Actuarial Risk Theory",
+        "Café pricing notes for insurance examples",
+    ]
+    matcher = FuzzyMatcherMultiHi(candidates)
+
+    indices, _, highlights = matcher.query("risk theory", 5)
+
+    assert indices
+    assert highlights[0]

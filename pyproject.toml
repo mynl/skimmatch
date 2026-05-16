@@ -1,0 +1,25 @@
+[build-system]
+requires = ["maturin>=1.8,<2"]
+build-backend = "maturin"
+
+[project]
+name = "skimmatch"
+version = "0.1.0"
+description = "In-process fzf/skim-style fuzzy finder for Python, implemented in Rust."
+readme = "README.md"
+requires-python = ">=3.13"
+license = { text = "MIT" }
+authors = [{ name = "TELOS" }]
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Rust",
+]
+
+[tool.maturin]
+features = ["pyo3/extension-module"]
+module-name = "skimmatch._skimmatch"
+python-source = "python"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

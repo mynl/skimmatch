@@ -1,0 +1,12 @@
+[package]
+name = "skimmatch"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+name = "_skimmatch"
+crate-type = ["cdylib"]
+
+[dependencies]
+fuzzy-matcher = "0.3"
+pyo3 = { version = "0.28", features = ["extension-module"] }

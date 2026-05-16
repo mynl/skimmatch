@@ -1,2 +1,2 @@
 [build]
-target-dir = "C:/Users/steve/.cargo-target/rustfuzz"
+target-dir = "C:/Users/steve/.cargo-target/skimmatch"
