@@ -67,7 +67,7 @@ matching.
 ## Features
 
 - In-process Python extension: no external `fzf` executable required.
-- Rust matching core using `SkimMatcherV2` from the `fuzzy-matcher` crate.
+- Rust matching backends using `SkimMatcherV2` and `nucleo-matcher`.
 - Preloaded candidate lists for fast repeated queries.
 - Single-token and multi-token search modes.
 - Optional highlight indices for UI rendering.
@@ -131,7 +131,7 @@ By default, `search`:
 ## Structured API
 
 ```python
-matcher = Matcher(candidates, backend="skim")
+matcher = Matcher(candidates, backend="skim")  # or backend="nucleo"
 results = matcher.search(
     query,
     limit=20,
@@ -216,13 +216,20 @@ indices, scores, highlights = matcher.query("pricing insurance", top_k=10)
 
 ## Matching Behavior
 
-The current backend is:
+The available backends are:
 
 ```python
 backend="skim"
+backend="nucleo"
 ```
 
-It uses `SkimMatcherV2` from the Rust `fuzzy-matcher` crate.
+`backend="skim"` uses `SkimMatcherV2` from the Rust `fuzzy-matcher` crate and
+remains the default for compatibility.
+
+`backend="nucleo"` uses `nucleo-matcher`, the lower-level matcher from the
+nucleo ecosystem. It is a modern fzf-like backend and may rank candidates
+differently from `skim`. Scores are backend-specific and should not be compared
+between backends.
 
 Good matches tend to reward:
 
@@ -301,10 +308,9 @@ Important files:
 
 ## Backend Roadmap
 
-The public API already accepts a `backend` argument. Today only `"skim"` is
-implemented. Future candidates include:
+The public API accepts a `backend` argument. Today `"skim"` and `"nucleo"` are
+implemented. A future candidate is:
 
-- `backend="nucleo"` for a modern fzf-like matcher;
 - `backend="frizbee"` for an experimental fast and typo-tolerant matcher.
 
 Unknown backend names currently raise `ValueError`.

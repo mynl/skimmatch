@@ -18,19 +18,23 @@
 
 use fuzzy_matcher::skim::SkimMatcherV2;
 use fuzzy_matcher::FuzzyMatcher as SkimMatcherTrait;
+use nucleo_matcher::pattern::{Atom, AtomKind, CaseMatching, Normalization, Pattern};
+use nucleo_matcher::{Config as NucleoConfig, Matcher as NucleoMatcher, Utf32Str};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
 
 /// The matching implementation selected for a `CoreMatcher`.
 ///
-/// Only `Skim` exists today. Keeping this enum even while it has a single
-/// variant makes the intended extension point explicit: adding a `nucleo` or
-/// `frizbee` backend should not require changing the Python-facing classes.
+/// Keeping this enum private lets the Python API accept stable backend names
+/// while the Rust implementation can use whichever crate-specific types are
+/// appropriate behind the scenes.
 #[derive(Clone, Copy)]
 enum BackendKind {
     /// Use `fuzzy_matcher::skim::SkimMatcherV2`.
     Skim,
+    /// Use `nucleo-matcher`, the low-level matcher from the nucleo ecosystem.
+    Nucleo,
 }
 
 impl BackendKind {
@@ -42,9 +46,46 @@ impl BackendKind {
     fn parse(value: Option<&str>) -> PyResult<Self> {
         match value.unwrap_or("skim") {
             "skim" => Ok(Self::Skim),
+            "nucleo" => Ok(Self::Nucleo),
             other => Err(PyValueError::new_err(format!(
-                "unknown backend '{other}'; expected 'skim'"
+                "unknown backend '{other}'; expected 'skim' or 'nucleo'"
             ))),
+        }
+    }
+}
+
+/// One candidate string plus any backend-specific precomputed representation.
+struct Candidate {
+    /// Original UTF-8 text returned to Python and used by the skim backend.
+    text: String,
+    /// UTF-32/codepoint representation used by nucleo for non-ASCII strings.
+    ///
+    /// Nucleo can match ASCII strings directly from bytes, so this is only
+    /// allocated for strings that need Unicode codepoint handling.
+    nucleo_chars: Option<Vec<char>>,
+}
+
+impl Candidate {
+    /// Build a candidate from a Python string.
+    fn new(text: String) -> Self {
+        let nucleo_chars = if text.is_ascii() {
+            None
+        } else {
+            Some(text.chars().collect())
+        };
+        Self { text, nucleo_chars }
+    }
+
+    /// Borrow the original candidate text.
+    fn as_str(&self) -> &str {
+        &self.text
+    }
+
+    /// Borrow the candidate in the representation expected by nucleo.
+    fn as_utf32(&self) -> Utf32Str<'_> {
+        match &self.nucleo_chars {
+            Some(chars) => Utf32Str::Unicode(chars),
+            None => Utf32Str::Ascii(self.text.as_bytes()),
         }
     }
 }
@@ -61,7 +102,7 @@ struct CoreMatcher {
     /// These are owned by Rust. Construction copies Python strings into this
     /// vector once, then repeated queries avoid re-crossing the Python/Rust
     /// boundary for every candidate.
-    candidates: Vec<String>,
+    candidates: Vec<Candidate>,
     /// Backend selected at construction time.
     backend: BackendKind,
 }
@@ -70,7 +111,7 @@ impl CoreMatcher {
     /// Build a matcher from Python-provided candidate strings and backend name.
     fn new(candidates: Vec<String>, backend: Option<&str>) -> PyResult<Self> {
         Ok(Self {
-            candidates,
+            candidates: candidates.into_iter().map(Candidate::new).collect(),
             backend: BackendKind::parse(backend)?,
         })
     }
@@ -96,6 +137,7 @@ impl CoreMatcher {
                 let matcher = SkimMatcherV2::default();
                 match_skim(&matcher, &self.candidates, query, top_k, multi, highlights)
             }
+            BackendKind::Nucleo => match_nucleo(&self.candidates, query, top_k, multi, highlights),
         }
     }
 }
@@ -132,6 +174,11 @@ fn split_query(query: &str, multi: bool) -> Vec<&str> {
     }
 }
 
+/// Return true when a tokenized query should produce no results.
+fn has_empty_query(tokens: &[&str]) -> bool {
+    tokens.is_empty() || tokens.iter().any(|token| token.is_empty())
+}
+
 /// Apply the stable result ordering used by all APIs.
 ///
 /// Results are sorted by score descending. Equal scores are sorted by original
@@ -158,7 +205,7 @@ fn sort_and_truncate(results: &mut Vec<MatchResult>, top_k: usize) {
 ///   `fuzzy_indices` does more work than `fuzzy_match`.
 fn match_skim(
     matcher: &SkimMatcherV2,
-    candidates: &[String],
+    candidates: &[Candidate],
     query: &str,
     top_k: usize,
     multi: bool,
@@ -173,7 +220,7 @@ fn match_skim(
     // In single-token mode an empty `query` becomes `[""]`. Both cases should
     // produce no matches rather than asking the backend to define empty-query
     // semantics for us.
-    if tokens.iter().any(|token| token.is_empty()) {
+    if has_empty_query(&tokens) {
         return Vec::new();
     }
 
@@ -189,7 +236,9 @@ fn match_skim(
                 // `fuzzy_indices` returns both the score and the matched
                 // character positions. It is the right call for UI highlighting
                 // but is more expensive than score-only matching.
-                if let Some((token_score, indices)) = matcher.fuzzy_indices(candidate, token) {
+                if let Some((token_score, indices)) =
+                    matcher.fuzzy_indices(candidate.as_str(), token)
+                {
                     score += token_score;
                     if let Some(all_indices) = &mut match_indices {
                         all_indices.extend(indices);
@@ -198,7 +247,7 @@ fn match_skim(
                     matched = false;
                     break;
                 }
-            } else if let Some(token_score) = matcher.fuzzy_match(candidate, token) {
+            } else if let Some(token_score) = matcher.fuzzy_match(candidate.as_str(), token) {
                 // Score-only path. This avoids collecting and sorting highlight
                 // indices when the caller only needs ranking.
                 score += token_score;
@@ -226,6 +275,132 @@ fn match_skim(
 
     sort_and_truncate(&mut results, top_k);
     results
+}
+
+/// Match one query with the `nucleo-matcher` backend.
+///
+/// Nucleo's `Pattern` type naturally handles multi-word queries by matching
+/// each word separately. For single-pattern mode we use one `Atom` so the whole
+/// query is treated as a single fuzzy needle, mirroring `FuzzyMatcher`.
+fn match_nucleo(
+    candidates: &[Candidate],
+    query: &str,
+    top_k: usize,
+    multi: bool,
+    highlights: bool,
+) -> Vec<MatchResult> {
+    if top_k == 0 {
+        return Vec::new();
+    }
+
+    let tokens = split_query(query, multi);
+    if has_empty_query(&tokens) {
+        return Vec::new();
+    }
+
+    let mut matcher = NucleoMatcher::new(NucleoConfig::DEFAULT);
+    let mut results = if multi {
+        let pattern = Pattern::new(
+            query,
+            CaseMatching::Smart,
+            Normalization::Smart,
+            AtomKind::Fuzzy,
+        );
+        match_nucleo_pattern(&pattern, &mut matcher, candidates, highlights)
+    } else {
+        let atom = Atom::new(
+            query,
+            CaseMatching::Smart,
+            Normalization::Smart,
+            AtomKind::Fuzzy,
+            false,
+        );
+        match_nucleo_atom(&atom, &mut matcher, candidates, highlights)
+    };
+
+    sort_and_truncate(&mut results, top_k);
+    results
+}
+
+/// Score all candidates with a multi-token nucleo `Pattern`.
+fn match_nucleo_pattern(
+    pattern: &Pattern,
+    matcher: &mut NucleoMatcher,
+    candidates: &[Candidate],
+    highlights: bool,
+) -> Vec<MatchResult> {
+    let mut results = Vec::new();
+    let mut indices = Vec::new();
+
+    for (index, candidate) in candidates.iter().enumerate() {
+        let score = if highlights {
+            indices.clear();
+            pattern
+                .indices(candidate.as_utf32(), matcher, &mut indices)
+                .map(i64::from)
+        } else {
+            pattern.score(candidate.as_utf32(), matcher).map(i64::from)
+        };
+
+        if let Some(score) = score {
+            let matches = if highlights {
+                Some(sorted_usize_indices(&indices))
+            } else {
+                None
+            };
+            results.push(MatchResult {
+                index,
+                score,
+                matches,
+            });
+        }
+    }
+
+    results
+}
+
+/// Score all candidates with a single nucleo `Atom`.
+fn match_nucleo_atom(
+    atom: &Atom,
+    matcher: &mut NucleoMatcher,
+    candidates: &[Candidate],
+    highlights: bool,
+) -> Vec<MatchResult> {
+    let mut results = Vec::new();
+    let mut indices = Vec::new();
+
+    for (index, candidate) in candidates.iter().enumerate() {
+        let score = if highlights {
+            indices.clear();
+            atom.indices(candidate.as_utf32(), matcher, &mut indices)
+                .map(i64::from)
+        } else {
+            atom.score(candidate.as_utf32(), matcher).map(i64::from)
+        };
+
+        if let Some(score) = score {
+            let matches = if highlights {
+                Some(sorted_usize_indices(&indices))
+            } else {
+                None
+            };
+            results.push(MatchResult {
+                index,
+                score,
+                matches,
+            });
+        }
+    }
+
+    results
+}
+
+/// Convert nucleo's `u32` character indices into sorted, deduplicated `usize`s.
+fn sorted_usize_indices(indices: &[u32]) -> Vec<usize> {
+    let mut converted: Vec<usize> = indices.iter().map(|index| *index as usize).collect();
+    converted.sort_unstable();
+    converted.dedup();
+    converted
 }
 
 /// Convert internal results into the legacy two-list return shape.
@@ -428,7 +603,7 @@ impl Matcher {
             dict.set_item("index", result.index)?;
             dict.set_item("score", result.score)?;
             if include_text {
-                dict.set_item("text", &self.core.candidates[result.index])?;
+                dict.set_item("text", self.core.candidates[result.index].as_str())?;
             }
             if highlights {
                 dict.set_item("matches", result.matches.unwrap_or_default())?;
