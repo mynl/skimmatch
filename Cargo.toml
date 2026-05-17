@@ -1,6 +1,6 @@
 [package]
 name = "skimmatch"
-version = "0.1.1"
+version = "0.2.0"
 edition = "2021"
 
 [lib]
@@ -9,5 +9,6 @@ crate-type = ["cdylib"]
 
 [dependencies]
 fuzzy-matcher = "0.3"
+frizbee = "0.9.0"
 nucleo-matcher = "0.3.1"
 pyo3 = { version = "0.28", features = ["extension-module"] }

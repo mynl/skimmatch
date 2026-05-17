@@ -1,5 +1,8 @@
+from importlib.metadata import version
+
 import pytest
 
+import skimmatch
 from skimmatch import FuzzyMatcher, FuzzyMatcherMulti, FuzzyMatcherMultiHi, Matcher
 
 
@@ -10,6 +13,10 @@ CANDIDATES = [
     "Archive reference catalogue",
     "Completely unrelated title",
 ]
+
+
+def test_version_comes_from_package_metadata():
+    assert skimmatch.__version__ == version("skimmatch")
 
 
 def test_single_matcher_returns_legacy_shape_and_respects_limit():
@@ -176,3 +183,55 @@ def test_nucleo_unicode_smoke_case_with_highlights():
 
     assert indices
     assert highlights[0]
+
+
+def test_frizbee_single_matcher_returns_legacy_shape():
+    matcher = FuzzyMatcher(CANDIDATES, backend="frizbee")
+
+    indices, scores = matcher.query("wang", 1)
+
+    assert isinstance(indices, list)
+    assert isinstance(scores, list)
+    assert len(indices) == len(scores) == 1
+    assert indices[0] == 2
+
+
+def test_frizbee_multi_matcher_requires_all_tokens():
+    matcher = FuzzyMatcherMulti(CANDIDATES, backend="frizbee")
+
+    indices, scores = matcher.query("pricing insurance", 10)
+
+    assert indices == [1]
+    assert len(scores) == 1
+
+
+def test_frizbee_highlight_api_returns_empty_lists_for_now():
+    matcher = FuzzyMatcherMultiHi(CANDIDATES, backend="frizbee")
+
+    indices, scores, highlights = matcher.query("pricing insurance", 10)
+
+    assert indices == [1]
+    assert len(scores) == 1
+    assert highlights == [[]]
+
+
+def test_frizbee_search_can_omit_text_and_highlights():
+    matcher = Matcher(CANDIDATES, backend="frizbee")
+
+    results = matcher.search("risk", limit=1, highlights=False, include_text=False)
+
+    assert "index" in results[0]
+    assert "score" in results[0]
+    assert "text" not in results[0]
+    assert "matches" not in results[0]
+
+
+def test_frizbee_search_finds_expected_top_candidate():
+    matcher = Matcher(CANDIDATES, backend="frizbee")
+
+    results = matcher.search("wang distortion", limit=5, highlights=True, include_text=True)
+
+    assert results[0]["index"] == 2
+    assert results[0]["text"] == CANDIDATES[2]
+    assert isinstance(results[0]["score"], int)
+    assert results[0]["matches"] == []

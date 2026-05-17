@@ -67,7 +67,8 @@ matching.
 ## Features
 
 - In-process Python extension: no external `fzf` executable required.
-- Rust matching backends using `SkimMatcherV2` and `nucleo-matcher`.
+- Rust matching backends using `SkimMatcherV2`, `nucleo-matcher`, and
+  `frizbee`.
 - Preloaded candidate lists for fast repeated queries.
 - Single-token and multi-token search modes.
 - Optional highlight indices for UI rendering.
@@ -131,7 +132,7 @@ By default, `search`:
 ## Structured API
 
 ```python
-matcher = Matcher(candidates, backend="skim")  # or backend="nucleo"
+matcher = Matcher(candidates, backend="nucleo")  # or "skim" or "frizbee"
 results = matcher.search(
     query,
     limit=20,
@@ -221,15 +222,22 @@ The available backends are:
 ```python
 backend="skim"
 backend="nucleo"
+backend="frizbee"
 ```
 
 `backend="skim"` uses `SkimMatcherV2` from the Rust `fuzzy-matcher` crate and
-remains the default for compatibility.
+is kept for compatibility.
 
 `backend="nucleo"` uses `nucleo-matcher`, the lower-level matcher from the
-nucleo ecosystem. It is a modern fzf-like backend and may rank candidates
-differently from `skim`. Scores are backend-specific and should not be compared
-between backends.
+nucleo ecosystem. It is the default backend. It is a modern fzf-like backend
+and may rank candidates differently from `skim`. Scores are backend-specific
+and should not be compared between backends.
+
+`backend="frizbee"` uses `frizbee`, a SIMD matcher with typo-resistant matching
+support. `skimmatch` currently runs it with typo tolerance disabled for a closer
+comparison with the other fzf-style backends. It matches against bytes, so
+highlight lists are intentionally empty for this backend until Unicode offset
+semantics are defined.
 
 Good matches tend to reward:
 
@@ -308,10 +316,9 @@ Important files:
 
 ## Backend Roadmap
 
-The public API accepts a `backend` argument. Today `"skim"` and `"nucleo"` are
-implemented. A future candidate is:
-
-- `backend="frizbee"` for an experimental fast and typo-tolerant matcher.
+The public API accepts a `backend` argument. Today `"skim"`, `"nucleo"`, and
+`"frizbee"` are implemented. `frizbee` is experimental and currently exposes
+score/ranking behavior without highlight positions.
 
 Unknown backend names currently raise `ValueError`.
 

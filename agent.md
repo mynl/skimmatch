@@ -51,9 +51,9 @@ skimmatch is an in-process fzf/skim-style fuzzy finder for Python, implemented i
 
 ## Current Backend
 
-The current backend, `SkimMatcherV2` from the Rust `fuzzy-matcher` crate, is a sensible first implementation. It is fzf-like in spirit, simple to call, and useful for Python bindings because it returns scores and match indices.
+The original backend, `SkimMatcherV2` from the Rust `fuzzy-matcher` crate, is a sensible compatibility implementation. It is fzf-like in spirit, simple to call, and useful for Python bindings because it returns scores and match indices.
 
-The project should probably keep this backend initially for compatibility, but treat it as one backend among several rather than as the whole design.
+The project should keep this backend for compatibility, but treat it as one backend among several rather than as the whole design. The current default backend is `nucleo`.
 
 Suggested backend name:
 
@@ -75,8 +75,8 @@ results = matcher.search("fs sf 2011", limit=20)
 Potential backends:
 
 ```text
-backend="skim"      # current SkimMatcherV2 backend; stable compatibility path
-backend="nucleo"    # modern fzf-like default candidate
+backend="skim"      # SkimMatcherV2 backend; stable compatibility path
+backend="nucleo"    # modern fzf-like default backend
 backend="frizbee"   # experimental fast and typo-tolerant backend
 ```
 
@@ -169,6 +169,25 @@ author > title > journal > year
 But the initial modernization should preserve the simple list-of-strings model.
 
 ## Compatibility And Migration
+
+## Versioning
+
+When implementing a new public feature, backend, API behavior, or otherwise
+meaningful user-facing change, bump the package version appropriately in all
+version-bearing project files before finishing. For this mixed Rust/Python
+package, that currently means keeping `Cargo.toml`, `Cargo.lock`,
+`pyproject.toml`, and `uv.lock` in sync.
+
+Use semantic versioning judgment:
+
+- patch version for fixes and documentation-only release notes;
+- minor version for new backends, new API options, or compatible feature
+  additions;
+- major version for breaking API or behavior changes.
+
+Do not treat local ignored Python extension builds for other Python versions as
+cleanup targets unless the user explicitly asks. They may be from parallel
+debugging environments.
 
 Recommended first steps for Codex:
 

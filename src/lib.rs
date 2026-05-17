@@ -16,6 +16,7 @@
 //! Internally both API layers use the same `CoreMatcher`, so behavior stays
 //! consistent and future backends can be added in one place.
 
+use frizbee::{Config as FrizbeeConfig, Matcher as FrizbeeMatcher};
 use fuzzy_matcher::skim::SkimMatcherV2;
 use fuzzy_matcher::FuzzyMatcher as SkimMatcherTrait;
 use nucleo_matcher::pattern::{Atom, AtomKind, CaseMatching, Normalization, Pattern};
@@ -35,20 +36,23 @@ enum BackendKind {
     Skim,
     /// Use `nucleo-matcher`, the low-level matcher from the nucleo ecosystem.
     Nucleo,
+    /// Use `frizbee`, a SIMD fuzzy matcher with optional typo resistance.
+    Frizbee,
 }
 
 impl BackendKind {
     /// Parse the optional Python `backend=` argument.
     ///
-    /// `None` means "use the default backend", which is currently `"skim"`.
+    /// `None` means "use the default backend", which is currently `"nucleo"`.
     /// A Python `ValueError` is returned for unknown names because bad backend
     /// selection is a user-input problem, not an internal Rust failure.
     fn parse(value: Option<&str>) -> PyResult<Self> {
-        match value.unwrap_or("skim") {
+        match value.unwrap_or("nucleo") {
             "skim" => Ok(Self::Skim),
             "nucleo" => Ok(Self::Nucleo),
+            "frizbee" => Ok(Self::Frizbee),
             other => Err(PyValueError::new_err(format!(
-                "unknown backend '{other}'; expected 'skim' or 'nucleo'"
+                "unknown backend '{other}'; expected 'skim', 'nucleo', or 'frizbee'"
             ))),
         }
     }
@@ -87,6 +91,12 @@ impl Candidate {
             Some(chars) => Utf32Str::Unicode(chars),
             None => Utf32Str::Ascii(self.text.as_bytes()),
         }
+    }
+}
+
+impl AsRef<str> for Candidate {
+    fn as_ref(&self) -> &str {
+        self.as_str()
     }
 }
 
@@ -138,6 +148,7 @@ impl CoreMatcher {
                 match_skim(&matcher, &self.candidates, query, top_k, multi, highlights)
             }
             BackendKind::Nucleo => match_nucleo(&self.candidates, query, top_k, multi, highlights),
+            BackendKind::Frizbee => match_frizbee(&self.candidates, query, top_k, multi),
         }
     }
 }
@@ -403,6 +414,70 @@ fn sorted_usize_indices(indices: &[u32]) -> Vec<usize> {
     converted
 }
 
+/// Match one query with the `frizbee` backend.
+///
+/// This first pass intentionally returns score-only results. Frizbee matches
+/// against bytes, so exposing highlight offsets as Python string positions
+/// needs a separate offset policy before it is safe for Unicode-heavy callers.
+fn match_frizbee(
+    candidates: &[Candidate],
+    query: &str,
+    top_k: usize,
+    multi: bool,
+) -> Vec<MatchResult> {
+    if top_k == 0 {
+        return Vec::new();
+    }
+
+    let tokens = split_query(query, multi);
+    if has_empty_query(&tokens) {
+        return Vec::new();
+    }
+
+    let config = FrizbeeConfig {
+        max_typos: Some(0),
+        sort: false,
+        ..FrizbeeConfig::default()
+    };
+
+    let mut scores: Vec<Option<i64>> = vec![None; candidates.len()];
+
+    for (token_index, token) in tokens.iter().enumerate() {
+        let mut token_scores: Vec<Option<i64>> = vec![None; candidates.len()];
+        let mut matcher = FrizbeeMatcher::new(token, &config);
+
+        for matched in matcher.match_list(candidates) {
+            token_scores[matched.index as usize] = Some(i64::from(matched.score));
+        }
+
+        if token_index == 0 {
+            scores = token_scores;
+        } else {
+            for (score, token_score) in scores.iter_mut().zip(token_scores) {
+                match (*score, token_score) {
+                    (Some(total), Some(additional)) => *score = Some(total + additional),
+                    _ => *score = None,
+                }
+            }
+        }
+    }
+
+    let mut results = scores
+        .into_iter()
+        .enumerate()
+        .filter_map(|(index, score)| {
+            score.map(|score| MatchResult {
+                index,
+                score,
+                matches: None,
+            })
+        })
+        .collect();
+
+    sort_and_truncate(&mut results, top_k);
+    results
+}
+
 /// Convert internal results into the legacy two-list return shape.
 ///
 /// Python receives `(indices, scores)`, where both lists are aligned by
@@ -446,7 +521,7 @@ impl FuzzyMatcher {
     ///
     /// Args:
     ///     candidates: Candidate strings to keep in Rust and search repeatedly.
-    ///     backend: Optional backend name. Currently only `"skim"` is valid.
+    ///     backend: Optional backend name. Defaults to `"nucleo"`.
     #[new]
     #[pyo3(signature = (candidates, backend = None))]
     fn new(candidates: Vec<String>, backend: Option<&str>) -> PyResult<Self> {
@@ -483,7 +558,7 @@ impl FuzzyMatcherMulti {
     ///
     /// Args:
     ///     candidates: Candidate strings to keep in Rust and search repeatedly.
-    ///     backend: Optional backend name. Currently only `"skim"` is valid.
+    ///     backend: Optional backend name. Defaults to `"nucleo"`.
     #[new]
     #[pyo3(signature = (candidates, backend = None))]
     fn new(candidates: Vec<String>, backend: Option<&str>) -> PyResult<Self> {
@@ -521,7 +596,7 @@ impl FuzzyMatcherMultiHi {
     ///
     /// Args:
     ///     candidates: Candidate strings to keep in Rust and search repeatedly.
-    ///     backend: Optional backend name. Currently only `"skim"` is valid.
+    ///     backend: Optional backend name. Defaults to `"nucleo"`.
     #[new]
     #[pyo3(signature = (candidates, backend = None))]
     fn new(candidates: Vec<String>, backend: Option<&str>) -> PyResult<Self> {
@@ -560,7 +635,7 @@ impl Matcher {
     ///
     /// Args:
     ///     candidates: Candidate strings to keep in Rust and search repeatedly.
-    ///     backend: Optional backend name. Currently only `"skim"` is valid.
+    ///     backend: Optional backend name. Defaults to `"nucleo"`.
     #[new]
     #[pyo3(signature = (candidates, backend = None))]
     fn new(candidates: Vec<String>, backend: Option<&str>) -> PyResult<Self> {
