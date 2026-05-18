@@ -4,7 +4,7 @@ build-backend = "maturin"
 
 [project]
 name = "skimmatch"
-version = "0.2.0"
+version = "0.2.1"
 description = "In-process fzf/skim-style fuzzy finder for Python, implemented in Rust."
 readme = "README.md"
 requires-python = ">=3.13"
