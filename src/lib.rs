@@ -115,14 +115,22 @@ struct CoreMatcher {
     candidates: Vec<Candidate>,
     /// Backend selected at construction time.
     backend: BackendKind,
+    /// Maximum worker threads to use for backends that support parallel scans.
+    threads: usize,
 }
 
 impl CoreMatcher {
-    /// Build a matcher from Python-provided candidate strings and backend name.
-    fn new(candidates: Vec<String>, backend: Option<&str>) -> PyResult<Self> {
+    /// Build a matcher from Python-provided candidate strings, backend name,
+    /// and optional worker-thread cap.
+    fn new(
+        candidates: Vec<String>,
+        backend: Option<&str>,
+        threads: Option<usize>,
+    ) -> PyResult<Self> {
         Ok(Self {
             candidates: candidates.into_iter().map(Candidate::new).collect(),
             backend: BackendKind::parse(backend)?,
+            threads: parse_thread_count(threads)?,
         })
     }
 
@@ -147,9 +155,32 @@ impl CoreMatcher {
                 let matcher = SkimMatcherV2::default();
                 match_skim(&matcher, &self.candidates, query, top_k, multi, highlights)
             }
-            BackendKind::Nucleo => match_nucleo(&self.candidates, query, top_k, multi, highlights),
-            BackendKind::Frizbee => match_frizbee(&self.candidates, query, top_k, multi),
+            BackendKind::Nucleo => match_nucleo(
+                &self.candidates,
+                query,
+                top_k,
+                multi,
+                highlights,
+                self.threads,
+            ),
+            BackendKind::Frizbee => {
+                match_frizbee(&self.candidates, query, top_k, multi, self.threads)
+            }
         }
+    }
+}
+
+/// Resolve an optional Python `threads=` value.
+///
+/// `None` means "use every available core". Explicit values are treated as a
+/// maximum; the query path caps the worker count to the candidate count.
+fn parse_thread_count(threads: Option<usize>) -> PyResult<usize> {
+    match threads {
+        Some(0) => Err(PyValueError::new_err("threads must be at least 1")),
+        Some(value) => Ok(value),
+        None => Ok(std::thread::available_parallelism()
+            .map(usize::from)
+            .unwrap_or(1)),
     }
 }
 
@@ -299,6 +330,7 @@ fn match_nucleo(
     top_k: usize,
     multi: bool,
     highlights: bool,
+    thread_count: usize,
 ) -> Vec<MatchResult> {
     if top_k == 0 {
         return Vec::new();
@@ -309,15 +341,57 @@ fn match_nucleo(
         return Vec::new();
     }
 
+    if candidates.is_empty() {
+        return Vec::new();
+    }
+
+    let worker_count = thread_count.min(candidates.len());
+    if worker_count > 1 {
+        let chunk_size = candidates.len().div_ceil(worker_count);
+        let mut chunk_results = std::thread::scope(|scope| {
+            let mut handles = Vec::new();
+            for (chunk_index, chunk) in candidates.chunks(chunk_size).enumerate() {
+                let start_index = chunk_index * chunk_size;
+                handles.push(scope.spawn(move || {
+                    let mut matcher = NucleoMatcher::new(NucleoConfig::DEFAULT);
+                    match_nucleo_chunk(chunk, start_index, query, multi, highlights, &mut matcher)
+                }));
+            }
+
+            handles
+                .into_iter()
+                .flat_map(|handle| handle.join().expect("nucleo worker panicked"))
+                .collect()
+        });
+
+        sort_and_truncate(&mut chunk_results, top_k);
+        return chunk_results;
+    }
+
     let mut matcher = NucleoMatcher::new(NucleoConfig::DEFAULT);
-    let mut results = if multi {
+    let mut results = match_nucleo_chunk(candidates, 0, query, multi, highlights, &mut matcher);
+
+    sort_and_truncate(&mut results, top_k);
+    results
+}
+
+/// Score one contiguous candidate chunk with nucleo.
+fn match_nucleo_chunk(
+    candidates: &[Candidate],
+    start_index: usize,
+    query: &str,
+    multi: bool,
+    highlights: bool,
+    matcher: &mut NucleoMatcher,
+) -> Vec<MatchResult> {
+    if multi {
         let pattern = Pattern::new(
             query,
             CaseMatching::Smart,
             Normalization::Smart,
             AtomKind::Fuzzy,
         );
-        match_nucleo_pattern(&pattern, &mut matcher, candidates, highlights)
+        match_nucleo_pattern(&pattern, matcher, candidates, start_index, highlights)
     } else {
         let atom = Atom::new(
             query,
@@ -326,11 +400,8 @@ fn match_nucleo(
             AtomKind::Fuzzy,
             false,
         );
-        match_nucleo_atom(&atom, &mut matcher, candidates, highlights)
-    };
-
-    sort_and_truncate(&mut results, top_k);
-    results
+        match_nucleo_atom(&atom, matcher, candidates, start_index, highlights)
+    }
 }
 
 /// Score all candidates with a multi-token nucleo `Pattern`.
@@ -338,6 +409,7 @@ fn match_nucleo_pattern(
     pattern: &Pattern,
     matcher: &mut NucleoMatcher,
     candidates: &[Candidate],
+    start_index: usize,
     highlights: bool,
 ) -> Vec<MatchResult> {
     let mut results = Vec::new();
@@ -360,7 +432,7 @@ fn match_nucleo_pattern(
                 None
             };
             results.push(MatchResult {
-                index,
+                index: start_index + index,
                 score,
                 matches,
             });
@@ -375,6 +447,7 @@ fn match_nucleo_atom(
     atom: &Atom,
     matcher: &mut NucleoMatcher,
     candidates: &[Candidate],
+    start_index: usize,
     highlights: bool,
 ) -> Vec<MatchResult> {
     let mut results = Vec::new();
@@ -396,7 +469,7 @@ fn match_nucleo_atom(
                 None
             };
             results.push(MatchResult {
-                index,
+                index: start_index + index,
                 score,
                 matches,
             });
@@ -424,6 +497,7 @@ fn match_frizbee(
     query: &str,
     top_k: usize,
     multi: bool,
+    thread_count: usize,
 ) -> Vec<MatchResult> {
     if top_k == 0 {
         return Vec::new();
@@ -434,6 +508,10 @@ fn match_frizbee(
         return Vec::new();
     }
 
+    if candidates.is_empty() {
+        return Vec::new();
+    }
+
     let config = FrizbeeConfig {
         max_typos: Some(0),
         sort: false,
@@ -441,13 +519,37 @@ fn match_frizbee(
     };
 
     let mut scores: Vec<Option<i64>> = vec![None; candidates.len()];
+    let worker_count = thread_count.min(candidates.len());
 
     for (token_index, token) in tokens.iter().enumerate() {
         let mut token_scores: Vec<Option<i64>> = vec![None; candidates.len()];
-        let mut matcher = FrizbeeMatcher::new(token, &config);
 
-        for matched in matcher.match_list(candidates) {
-            token_scores[matched.index as usize] = Some(i64::from(matched.score));
+        if worker_count > 1 {
+            let chunk_size = candidates.len().div_ceil(worker_count);
+            let matched_scores = std::thread::scope(|scope| {
+                let mut handles = Vec::new();
+                for (chunk_index, chunk) in candidates.chunks(chunk_size).enumerate() {
+                    let start_index = chunk_index * chunk_size;
+                    let token = *token;
+                    let config = &config;
+                    handles.push(
+                        scope.spawn(move || match_frizbee_token(chunk, start_index, token, config)),
+                    );
+                }
+
+                handles
+                    .into_iter()
+                    .flat_map(|handle| handle.join().expect("frizbee worker panicked"))
+                    .collect::<Vec<_>>()
+            });
+
+            for (index, score) in matched_scores {
+                token_scores[index] = Some(score);
+            }
+        } else {
+            for (index, score) in match_frizbee_token(candidates, 0, token, &config) {
+                token_scores[index] = Some(score);
+            }
         }
 
         if token_index == 0 {
@@ -476,6 +578,26 @@ fn match_frizbee(
 
     sort_and_truncate(&mut results, top_k);
     results
+}
+
+/// Score one query token against one contiguous candidate chunk with frizbee.
+fn match_frizbee_token(
+    candidates: &[Candidate],
+    start_index: usize,
+    token: &str,
+    config: &FrizbeeConfig,
+) -> Vec<(usize, i64)> {
+    let mut matcher = FrizbeeMatcher::new(token, config);
+    matcher
+        .match_list(candidates)
+        .into_iter()
+        .map(|matched| {
+            (
+                start_index + matched.index as usize,
+                i64::from(matched.score),
+            )
+        })
+        .collect()
 }
 
 /// Convert internal results into the legacy two-list return shape.
@@ -522,11 +644,16 @@ impl FuzzyMatcher {
     /// Args:
     ///     candidates: Candidate strings to keep in Rust and search repeatedly.
     ///     backend: Optional backend name. Defaults to `"nucleo"`.
+    ///     threads: Optional worker-thread cap. Defaults to all available cores.
     #[new]
-    #[pyo3(signature = (candidates, backend = None))]
-    fn new(candidates: Vec<String>, backend: Option<&str>) -> PyResult<Self> {
+    #[pyo3(signature = (candidates, backend = None, threads = None))]
+    fn new(
+        candidates: Vec<String>,
+        backend: Option<&str>,
+        threads: Option<usize>,
+    ) -> PyResult<Self> {
         Ok(Self {
-            core: CoreMatcher::new(candidates, backend)?,
+            core: CoreMatcher::new(candidates, backend, threads)?,
         })
     }
 
@@ -559,11 +686,16 @@ impl FuzzyMatcherMulti {
     /// Args:
     ///     candidates: Candidate strings to keep in Rust and search repeatedly.
     ///     backend: Optional backend name. Defaults to `"nucleo"`.
+    ///     threads: Optional worker-thread cap. Defaults to all available cores.
     #[new]
-    #[pyo3(signature = (candidates, backend = None))]
-    fn new(candidates: Vec<String>, backend: Option<&str>) -> PyResult<Self> {
+    #[pyo3(signature = (candidates, backend = None, threads = None))]
+    fn new(
+        candidates: Vec<String>,
+        backend: Option<&str>,
+        threads: Option<usize>,
+    ) -> PyResult<Self> {
         Ok(Self {
-            core: CoreMatcher::new(candidates, backend)?,
+            core: CoreMatcher::new(candidates, backend, threads)?,
         })
     }
 
@@ -597,11 +729,16 @@ impl FuzzyMatcherMultiHi {
     /// Args:
     ///     candidates: Candidate strings to keep in Rust and search repeatedly.
     ///     backend: Optional backend name. Defaults to `"nucleo"`.
+    ///     threads: Optional worker-thread cap. Defaults to all available cores.
     #[new]
-    #[pyo3(signature = (candidates, backend = None))]
-    fn new(candidates: Vec<String>, backend: Option<&str>) -> PyResult<Self> {
+    #[pyo3(signature = (candidates, backend = None, threads = None))]
+    fn new(
+        candidates: Vec<String>,
+        backend: Option<&str>,
+        threads: Option<usize>,
+    ) -> PyResult<Self> {
         Ok(Self {
-            core: CoreMatcher::new(candidates, backend)?,
+            core: CoreMatcher::new(candidates, backend, threads)?,
         })
     }
 
@@ -636,11 +773,16 @@ impl Matcher {
     /// Args:
     ///     candidates: Candidate strings to keep in Rust and search repeatedly.
     ///     backend: Optional backend name. Defaults to `"nucleo"`.
+    ///     threads: Optional worker-thread cap. Defaults to all available cores.
     #[new]
-    #[pyo3(signature = (candidates, backend = None))]
-    fn new(candidates: Vec<String>, backend: Option<&str>) -> PyResult<Self> {
+    #[pyo3(signature = (candidates, backend = None, threads = None))]
+    fn new(
+        candidates: Vec<String>,
+        backend: Option<&str>,
+        threads: Option<usize>,
+    ) -> PyResult<Self> {
         Ok(Self {
-            core: CoreMatcher::new(candidates, backend)?,
+            core: CoreMatcher::new(candidates, backend, threads)?,
         })
     }
 

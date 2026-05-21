@@ -78,6 +78,43 @@ def test_unknown_backend_raises_value_error():
         FuzzyMatcher(CANDIDATES, backend="bad-backend")
 
 
+def test_threads_must_be_positive():
+    with pytest.raises(ValueError, match="threads must be at least 1"):
+        Matcher(CANDIDATES, backend="nucleo", threads=0)
+
+
+def test_nucleo_threaded_results_match_single_threaded_results():
+    candidates = [
+        f"{author}, {topic} risk finance catalogue entry {year}"
+        for year in range(1990, 2030)
+        for author in ["Follmer", "Schied", "Wang", "Mildenhall"]
+        for topic in ["stochastic", "insurance", "distortion", "archive"]
+    ]
+
+    single = Matcher(candidates, backend="nucleo", threads=1)
+    threaded = Matcher(candidates, backend="nucleo", threads=4)
+
+    assert threaded.search("wang distortion", limit=12) == single.search(
+        "wang distortion", limit=12
+    )
+
+
+def test_frizbee_threaded_results_match_single_threaded_results():
+    candidates = [
+        f"{author}, {topic} risk finance catalogue entry {year}"
+        for year in range(1990, 2030)
+        for author in ["Follmer", "Schied", "Wang", "Mildenhall"]
+        for topic in ["stochastic", "insurance", "distortion", "archive"]
+    ]
+
+    single = Matcher(candidates, backend="frizbee", threads=1)
+    threaded = Matcher(candidates, backend="frizbee", threads=4)
+
+    assert threaded.search("wang distortion", limit=12) == single.search(
+        "wang distortion", limit=12
+    )
+
+
 def test_matcher_search_returns_structured_results():
     matcher = Matcher(CANDIDATES)
 

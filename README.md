@@ -132,7 +132,7 @@ By default, `search`:
 ## Structured API
 
 ```python
-matcher = Matcher(candidates, backend="nucleo")  # or "skim" or "frizbee"
+matcher = Matcher(candidates, backend="nucleo", threads=None)  # or "skim" or "frizbee"
 results = matcher.search(
     query,
     limit=20,
@@ -180,6 +180,13 @@ you already have the candidate list and want smaller result objects.
 When true, the query is split on whitespace and all tokens are required. When
 false, the whole query is sent to the matcher as one pattern.
 
+`threads`
+
+Constructor option. For `backend="nucleo"` and `backend="frizbee"`,
+`threads=None` uses all available cores. Pass `threads=1` for single-threaded
+matching, or any positive integer to cap the number of worker threads. The
+`skim` backend currently ignores this option.
+
 ## Legacy APIs
 
 The package also exports compatibility classes with tuple return shapes:
@@ -193,7 +200,7 @@ from skimmatch import FuzzyMatcher, FuzzyMatcherMulti, FuzzyMatcherMultiHi
 Treats the whole query as one pattern.
 
 ```python
-matcher = FuzzyMatcher(candidates)
+matcher = FuzzyMatcher(candidates, threads=None)
 indices, scores = matcher.query("sf", top_k=10)
 ```
 
