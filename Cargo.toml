@@ -1,7 +1,10 @@
 [package]
 name = "skimmatch"
-version = "0.3.0"
+version = "0.3.1"
 edition = "2021"
+description = "In-process fzf/skim-style fuzzy finder for Python"
+license = "MIT"
+repository = "https://github.com/mynl/skimmatch"
 
 [lib]
 name = "_skimmatch"

@@ -4,12 +4,13 @@ build-backend = "maturin"
 
 [project]
 name = "skimmatch"
-version = "0.3.0"
+version = "0.3.1"
 description = "In-process fzf/skim-style fuzzy finder for Python, implemented in Rust."
 readme = "README.md"
 requires-python = ">=3.13"
-license = { text = "MIT" }
-authors = [{ name = "TELOS" }]
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "Stephen J. Mildenhall", email = "steve@mynl.com" }]
 classifiers = [
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3.13",

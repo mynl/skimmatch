@@ -1,51 +1,23 @@
-# =========================================================
-# Rust / Cargo
-# =========================================================
-# This is the main build directory where all compiled artifacts are stored.
-# It's the most important entry for any Rust project.
-/target/
-
-# =========================================================
-# Python
-# =========================================================
-# Bytecode and compiled files
 __pycache__/
-*.pyc
-*.pyo
-*.pyd
-
-# Virtual environments - add others if you use different names
-venv/
+*.py[cod]
 .venv/
-env/
-.env/
-
-# Packaging and testing artifacts
-.eggs/
+venv/
 *.egg-info/
 dist/
 build/
+docs/_build/
 .pytest_cache/
-.tox/
-wheels/
-
-# Windows debug symbols
-*.pdb
-python/skimmatch/*.pdb
-
-# =========================================================
-# IDEs and Editors
-# =========================================================
-.vscode/
+.uv-cache/
+.ipynb_checkpoints/
+.virtual_documents/
 .idea/
-*.sublime-project
+.vscode/
 *.sublime-workspace
-
-# =========================================================
-# Operating System Files
-# =========================================================
-# macOS
-.DS_Store
-
-# Windows
-Thumbs.db
+*.sublime-project
+*.log
+.env
+# Rust build churn stays in the checkout, ignored
+target/
+*.so
+*.pyd
+*.pdb
